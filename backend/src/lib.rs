@@ -23,6 +23,7 @@ pub mod db;
 pub mod error;
 pub mod llm;
 pub mod mcp;
+pub mod service;
 pub mod utils;
 
 pub use crate::core::agent::{Agent, ChatInput, ChatOutput, Reply};

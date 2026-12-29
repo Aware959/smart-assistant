@@ -571,6 +571,7 @@ fn terminate_process(_pid: u32) -> bool {
     false
 }
 
+#[cfg(windows)]
 fn terminate_process_tree(pid: u32) -> bool {
     let mut command = Command::new("taskkill.exe");
     command
@@ -581,6 +582,11 @@ fn terminate_process_tree(pid: u32) -> bool {
     command
         .status()
         .is_ok_and(|status| status.code() == Some(0))
+}
+
+#[cfg(not(windows))]
+fn terminate_process_tree(_pid: u32) -> bool {
+    false
 }
 
 #[cfg(test)]
