@@ -57,10 +57,6 @@ chrono = { version = "0.4", features = ["serde"] }
 # UUID
 uuid = { version = "1", features = ["v4"] }
 
-# Ctrl+C 优雅退出（仅桌面/CLI 二进制需要；Android 内嵌宿主用 shutdown channel）
-[target.'cfg(not(target_os = "android"))'.dependencies]
-ctrlc = "3"
-
 # .env 文件加载（server / cli 启动时）
 dotenvy = "0.15"
 
@@ -70,6 +66,10 @@ reqwest = { version = "0.12", optional = true, default-features = false, feature
 base64 = "0.22"
 # 终端二维码渲染（扫码登录）
 qrcode = { version = "0.14", optional = true }
+
+# Ctrl+C 优雅退出（仅桌面/CLI 二进制需要；Android 内嵌宿主用 shutdown channel）
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ctrlc = "3"
 
 [features]
 default = ["telegram", "ilink", "mcp-http"]

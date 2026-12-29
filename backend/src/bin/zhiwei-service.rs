@@ -9,6 +9,7 @@
 //! - 第二次信号 或 收尾超时（[`SHUTDOWN_GRACE`]）：强制退出。
 
 use std::sync::atomic::{AtomicU32, Ordering};
+#[cfg(not(target_os = "android"))]
 use std::sync::Mutex;
 
 use smart_assistant::service::run_service;
@@ -31,20 +32,43 @@ async fn main() {
 
     tracing::info!("zhiwei-service 通道守护启动中，Ctrl+C / Ctrl+Break 退出");
 
-    // 退出信号：ctrlc 在 Windows 下同时捕获 Ctrl+C 与 Ctrl+Break。
+    // 退出信号：非 Android 走 ctrlc（在 Windows 下同时捕获 Ctrl+C 与 Ctrl+Break）；
+    // Android 独立二进制改走 tokio::signal::ctrl_c。
     let (sig_tx, sig_rx) = oneshot::channel::<()>();
-    let sig_tx = Mutex::new(Some(sig_tx));
-    ctrlc::set_handler(move || {
-        let n = EXIT_SIGNAL_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        if n >= 2 {
-            eprintln!("[zhiwei-service] 收到第二次退出信号，强制退出");
-            std::process::exit(130);
-        }
-        if let Some(tx) = sig_tx.lock().ok().and_then(|mut g| g.take()) {
-            let _ = tx.send(());
-        }
-    })
-    .expect("failed to install ctrl_c/ctrl_break handler");
+    #[cfg(not(target_os = "android"))]
+    {
+        let sig_tx = Mutex::new(Some(sig_tx));
+        ctrlc::set_handler(move || {
+            let n = EXIT_SIGNAL_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+            if n >= 2 {
+                eprintln!("[zhiwei-service] 收到第二次退出信号，强制退出");
+                std::process::exit(130);
+            }
+            if let Some(tx) = sig_tx.lock().ok().and_then(|mut g| g.take()) {
+                let _ = tx.send(());
+            }
+        })
+        .expect("failed to install ctrl_c/ctrl_break handler");
+    }
+    #[cfg(target_os = "android")]
+    {
+        tokio::spawn(async move {
+            let mut sig_tx = Some(sig_tx);
+            loop {
+                if tokio::signal::ctrl_c().await.is_err() {
+                    break;
+                }
+                let n = EXIT_SIGNAL_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+                if n >= 2 {
+                    eprintln!("[zhiwei-service] 收到第二次退出信号，强制退出");
+                    std::process::exit(130);
+                }
+                if let Some(tx) = sig_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        });
+    }
 
     let handle = tokio::spawn(run_service(sig_rx));
 
