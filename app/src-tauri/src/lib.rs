@@ -12,13 +12,13 @@ use std::{
     io::{Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 #[cfg(desktop)]
 use std::{
     net::{Ipv4Addr, TcpListener},
     process::Command,
-    sync::Arc,
     thread,
     time::Instant,
 };
@@ -26,11 +26,13 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, WebviewUrl, WebviewWindowBuilder,
+    Emitter,
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(desktop)]
 const INSTANCE_FORWARD_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(desktop)]
 const SERVICE_STATUS_EVENT: &str = "service-status";
 
 #[cfg(desktop)]
@@ -69,6 +71,7 @@ struct ServiceStatus {
     control_state_file: String,
 }
 
+#[cfg(desktop)]
 #[derive(Clone)]
 struct ServiceManager {
     supervisor: Arc<ProcessSupervisor>,
@@ -79,6 +82,71 @@ struct ServiceManager {
     control_token_file: PathBuf,
 }
 
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+struct ServiceManager {
+    working_dir: PathBuf,
+    env_file: PathBuf,
+    log_file: PathBuf,
+    control_state_file: PathBuf,
+    control_token_file: PathBuf,
+}
+
+#[cfg(target_os = "android")]
+impl ServiceManager {
+    fn for_embedded(data_dir: &Path, logs_dir: &Path) -> Self {
+        Self {
+            working_dir: data_dir.to_path_buf(),
+            env_file: data_dir.join(".env"),
+            log_file: logs_dir.join("zhiwei-service.log"),
+            control_state_file: logs_dir.join("control.json"),
+            control_token_file: logs_dir.join("control.token"),
+        }
+    }
+
+    fn log_file_path(&self) -> PathBuf {
+        self.log_file.clone()
+    }
+
+    fn snapshot(&self) -> ServiceStatus {
+        let running = control_health_pid(&self.control_state_file, &self.control_token_file);
+        ServiceStatus {
+            phase: if running.is_some() {
+                "running".to_string()
+            } else {
+                "starting".to_string()
+            },
+            pid: running.or_else(|| Some(std::process::id())),
+            message: if running.is_some() {
+                "内嵌服务运行中".to_string()
+            } else {
+                "内嵌服务启动中".to_string()
+            },
+            auto_restart: false,
+            restart_attempts: 0,
+            service_path: "embedded".to_string(),
+            working_dir: self.working_dir.display().to_string(),
+            env_file: self.env_file.display().to_string(),
+            log_file: self.log_file.display().to_string(),
+            pid_file: String::new(),
+            control_state_file: self.control_state_file.display().to_string(),
+        }
+    }
+
+    fn start(&self) -> Result<ServiceStatus, String> {
+        Ok(self.snapshot())
+    }
+
+    fn stop(&self) -> Result<ServiceStatus, String> {
+        Err("Android 内嵌服务随应用启停，暂不支持单独停止".to_string())
+    }
+
+    fn restart(&self) -> Result<ServiceStatus, String> {
+        Err("Android 内嵌服务随应用启停，暂不支持单独重启".to_string())
+    }
+}
+
+#[cfg(desktop)]
 impl ServiceManager {
     fn discover() -> Result<Self, String> {
         let executable =
@@ -145,6 +213,10 @@ impl ServiceManager {
             control_state_file: logs_dir.join("control.json"),
             control_token_file: logs_dir.join("control.token"),
         })
+    }
+
+    fn log_file_path(&self) -> PathBuf {
+        self.supervisor.plan().log_file.clone()
     }
 
     fn snapshot(&self) -> ServiceStatus {
@@ -591,7 +663,7 @@ fn open_env_file_command(manager: State<'_, ServiceManager>) -> Result<(), Strin
 
 #[tauri::command]
 fn open_log_file(manager: State<'_, ServiceManager>) -> Result<(), String> {
-    reveal_file(&manager.supervisor.plan().log_file)
+    reveal_file(&manager.log_file_path())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1016,7 +1088,7 @@ impl Drop for EmbeddedService {
 }
 
 #[cfg(target_os = "android")]
-fn start_embedded_service(app: &AppHandle) -> Result<EmbeddedService, String> {
+fn start_embedded_service(app: &AppHandle) -> Result<(EmbeddedService, ServiceManager), String> {
     let data_dir = app
         .path()
         .app_data_dir()
@@ -1031,6 +1103,8 @@ fn start_embedded_service(app: &AppHandle) -> Result<EmbeddedService, String> {
     env::set_var("CONTROL_ENABLED", "1");
     env::set_var("CONTROL_ADDR", "127.0.0.1:0");
 
+    let manager = ServiceManager::for_embedded(&data_dir, &logs_dir);
+
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1042,9 +1116,12 @@ fn start_embedded_service(app: &AppHandle) -> Result<EmbeddedService, String> {
         }
     });
 
-    Ok(EmbeddedService {
-        shutdown: std::sync::Mutex::new(Some(tx)),
-    })
+    Ok((
+        EmbeddedService {
+            shutdown: std::sync::Mutex::new(Some(tx)),
+        },
+        manager,
+    ))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1090,8 +1167,13 @@ pub fn run() {
         }
         #[cfg(target_os = "android")]
         {
-            let embedded = start_embedded_service(app.handle()).map_err(std::io::Error::other)?;
+            let (embedded, manager) =
+                start_embedded_service(app.handle()).map_err(std::io::Error::other)?;
             app.manage(embedded);
+            app.manage(manager);
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("知微 Zhiwei")
+                .build()?;
         }
         Ok(())
     });

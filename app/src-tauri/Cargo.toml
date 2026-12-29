@@ -25,7 +25,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 smart-assistant = { path = "../../backend" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "io-util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
