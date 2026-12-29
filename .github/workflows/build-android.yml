@@ -1,0 +1,69 @@
+name: Build Android ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/android-embedded-step1
+    tags:
+      - "v*"
+
+jobs:
+  check-android-backend:
+    runs-on: ubuntu-latest
+    env:
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r27c
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Verify no openssl-sys dependency in backend
+        working-directory: backend
+        run: |
+          if cargo tree -i openssl-sys; then
+            echo "::error::openssl-sys is still present in backend dependency tree"
+            exit 1
+          else
+            echo "OK: openssl-sys not found in backend dependency tree"
+          fi
+
+      - name: Cross-check backend library for Android ARM64
+        working-directory: backend
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a check --lib --no-default-features --features "telegram,ilink,mcp-http"
+
+      - name: Build backend binaries for Android ARM64 (Termux/standalone)
+        working-directory: backend
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a build --release --bins
+
+      - name: Upload ARM64 binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhiwei-android-arm64
+          path: |
+            backend/target/aarch64-linux-android/release/zhiwei-service
+            backend/target/aarch64-linux-android/release/zhiwei-cli

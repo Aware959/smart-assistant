@@ -1,5 +1,7 @@
+#[cfg(desktop)]
 mod supervisor;
 
+#[cfg(desktop)]
 use crate::supervisor::{
     normalize_path, pid_matches, spawn_process, CommandPlan, ImageMatcher, ProcessPlan,
     ProcessSupervisor,
@@ -8,32 +10,42 @@ use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     io::{Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::TcpStream,
     path::{Path, PathBuf},
+    time::Duration,
+};
+#[cfg(desktop)]
+use std::{
+    net::{Ipv4Addr, TcpListener},
     process::Command,
     sync::Arc,
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
+#[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder,
+    Emitter, WebviewUrl, WebviewWindowBuilder,
 };
+use tauri::{AppHandle, Manager, State};
 
 const INSTANCE_FORWARD_TIMEOUT: Duration = Duration::from_secs(2);
 const SERVICE_STATUS_EVENT: &str = "service-status";
 
+#[cfg(desktop)]
 struct SingleInstance {
     guard: InstanceGuard,
     listener: TcpListener,
 }
 
+#[cfg(desktop)]
 struct InstanceGuard {
     native_mutex: isize,
     port_file: PathBuf,
 }
 
+#[cfg(desktop)]
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
         close_native_mutex(self.native_mutex);
@@ -335,6 +347,7 @@ fn absolutize(path: &Path) -> PathBuf {
     }
 }
 
+#[cfg(desktop)]
 fn acquire_single_instance() -> Result<SingleInstance, String> {
     let (instance_name, port_file) = instance_key();
     let (native_mutex, already_running) = create_native_mutex(&instance_name)?;
@@ -359,6 +372,7 @@ fn acquire_single_instance() -> Result<SingleInstance, String> {
     Ok(SingleInstance { guard, listener })
 }
 
+#[cfg(desktop)]
 fn instance_key() -> (String, PathBuf) {
     let hash = instance_hash();
     (
@@ -367,6 +381,7 @@ fn instance_key() -> (String, PathBuf) {
     )
 }
 
+#[cfg(desktop)]
 fn instance_hash() -> u64 {
     let executable = env::current_exe().unwrap_or_else(|_| PathBuf::from("zhiwei-app.exe"));
     let normalized = normalize_path(&executable);
@@ -377,6 +392,7 @@ fn instance_hash() -> u64 {
         })
 }
 
+#[cfg(desktop)]
 fn webview_data_directory() -> PathBuf {
     env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -386,6 +402,7 @@ fn webview_data_directory() -> PathBuf {
         .join(format!("{:016x}", instance_hash()))
 }
 
+#[cfg(desktop)]
 fn notify_existing_instance(port_file: &Path) -> bool {
     let deadline = Instant::now() + INSTANCE_FORWARD_TIMEOUT;
     while Instant::now() < deadline {
@@ -409,6 +426,7 @@ fn notify_existing_instance(port_file: &Path) -> bool {
     false
 }
 
+#[cfg(desktop)]
 fn start_instance_listener(listener: TcpListener, app: AppHandle) {
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -477,6 +495,7 @@ fn install_panic_logger() {
     }));
 }
 
+#[cfg(desktop)]
 fn show_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("settings") {
         let result = window
@@ -493,6 +512,7 @@ fn show_settings(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
 fn open_directory(path: &Path) -> Result<(), String> {
     Command::new("explorer.exe")
         .arg(path)
@@ -501,6 +521,12 @@ fn open_directory(path: &Path) -> Result<(), String> {
         .map_err(|error| format!("无法打开目录 {}：{error}", path.display()))
 }
 
+#[cfg(not(windows))]
+fn open_directory(_path: &Path) -> Result<(), String> {
+    Err("当前平台不支持打开本地目录".to_string())
+}
+
+#[cfg(windows)]
 fn reveal_file(path: &Path) -> Result<(), String> {
     if path.is_file() {
         Command::new("explorer.exe")
@@ -514,12 +540,23 @@ fn reveal_file(path: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(not(windows))]
+fn reveal_file(_path: &Path) -> Result<(), String> {
+    Err("当前平台不支持定位本地文件".to_string())
+}
+
+#[cfg(windows)]
 fn open_env_file(path: &Path) -> Result<(), String> {
     Command::new("notepad.exe")
         .arg(path)
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("无法打开配置文件 {}：{error}", path.display()))
+}
+
+#[cfg(not(windows))]
+fn open_env_file(_path: &Path) -> Result<(), String> {
+    Err("当前平台不支持打开配置文件".to_string())
 }
 
 #[tauri::command]
@@ -886,6 +923,7 @@ fn trigger_evolution(manager: State<'_, ServiceManager>) -> ControlResult<serde_
     }
 }
 
+#[cfg(desktop)]
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开知微", true, None::<&str>)?;
     let start = MenuItem::with_id(app, "start", "启动通道", true, None::<&str>)?;
@@ -963,14 +1001,62 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+struct EmbeddedService {
+    shutdown: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+}
+
+#[cfg(target_os = "android")]
+impl Drop for EmbeddedService {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.lock().ok().and_then(|mut g| g.take()) {
+            let _ = tx.send(());
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn start_embedded_service(app: &AppHandle) -> Result<EmbeddedService, String> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法获取 Android app_data_dir：{e}"))?;
+    let logs_dir = data_dir.join("logs");
+    fs::create_dir_all(&logs_dir).map_err(|e| format!("无法创建日志目录：{e}"))?;
+
+    // 在 Config::get() 首次读取前注入 Android 应用私有目录。
+    env::set_var("SMART_ASSISTANT_DB", data_dir.join("smart_assistant.db"));
+    env::set_var("CONTROL_STATE_FILE", logs_dir.join("control.json"));
+    env::set_var("CONTROL_TOKEN_FILE", logs_dir.join("control.token"));
+    env::set_var("CONTROL_ENABLED", "1");
+    env::set_var("CONTROL_ADDR", "127.0.0.1:0");
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build tokio runtime");
+        if let Err(err) = rt.block_on(smart_assistant::service::run_service(rx)) {
+            eprintln!("embedded zhiwei-service exited with error: {err}");
+        }
+    });
+
+    Ok(EmbeddedService {
+        shutdown: std::sync::Mutex::new(Some(tx)),
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_panic_logger();
+    #[cfg(desktop)]
     let instance = acquire_single_instance().unwrap_or_else(|error| {
         panic!("failed to initialize single instance: {error}");
     });
-    tauri::Builder::default()
-        .setup(move |app| {
+    let builder = tauri::Builder::default().setup(move |app| {
+        #[cfg(desktop)]
+        {
             let SingleInstance { guard, listener } = instance;
             app.manage(guard);
             start_instance_listener(listener, app.handle().clone());
@@ -1001,16 +1087,26 @@ pub fn run() {
                 let status = manager.tick();
                 let _ = app_handle.emit(SERVICE_STATUS_EVENT, status);
             });
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if window.label() == "settings" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+        }
+        #[cfg(target_os = "android")]
+        {
+            let embedded = start_embedded_service(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(embedded);
+        }
+        Ok(())
+    });
+
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| {
+        if window.label() == "settings" {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
             }
-        })
+        }
+    });
+
+    builder
         .invoke_handler(tauri::generate_handler![
             service_status,
             start_service,
@@ -1031,7 +1127,7 @@ pub fn run() {
             trigger_evolution
         ])
         .run(tauri::generate_context!())
-        .expect("failed to run Zhiwei desktop");
+        .expect("failed to run Zhiwei app");
 }
 
 #[cfg(test)]
